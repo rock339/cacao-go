@@ -72,7 +72,9 @@ func (r *Runtime) ServeWS(w http.ResponseWriter, req *http.Request) {
 	r.mu.Unlock()
 	defer r.connWG.Done()
 
-	if !sameOrigin(req) {
+	if !OriginAllowed(req, r.TrustProxy, r.TrustedHosts) {
+		r.logger.Warn("reject cross-origin websocket request",
+			"origin", req.Header.Get("Origin"), "host", req.Host)
 		http.Error(w, "cross-origin websocket request rejected", http.StatusForbidden)
 		return
 	}
@@ -131,15 +133,35 @@ func (r *Runtime) ServeWS(w http.ResponseWriter, req *http.Request) {
 			continue
 		}
 		if err := socket.handleMessage(buffer); err != nil {
-			r.logger.Debug("handle client message failed", "error", err)
+			var skew *clockSkewError
+			if errors.As(err, &skew) {
+				// A device with an unsynchronised clock cannot authenticate. Log it
+				// at warn level and close with an explicit reason so the failure is
+				// visible instead of looking like a random reconnect loop.
+				r.logger.Warn("reject client message: system clock mismatch",
+					"remote", socket.remoteIP,
+					"message", skew.kind,
+					"client_timestamp", skew.timestamp,
+					"server_timestamp", time.Now().Unix(),
+					"window", messageTimeWindow,
+					"error", err)
+				_ = socket.writeCloseMessage("clock out of sync: set the device time (NTP) and reconnect")
+			} else {
+				r.logger.Debug("handle client message failed", "error", err)
+			}
 			return
 		}
 		if buffer[0] == typeVMac && socket.dev != nil && !socket.locationResolved && r.geo != nil {
 			// Only a client that proved knowledge of the network password can reach
 			// this point. Resolve outside all network locks to keep the optional
-			// ipinfo fallback from stalling other devices.
-			socket.country, socket.region = r.geo.Location(socket.remoteIP)
-			socket.locationResolved = true
+			// ipinfo fallback from stalling other devices. An empty result (no local
+			// database, ipinfo unreachable, private client address) is not cached so
+			// a later message can retry.
+			country, region := r.geo.Location(socket.remoteIP)
+			if country != "" || region != "" {
+				socket.country, socket.region = country, region
+				socket.locationResolved = true
+			}
 		}
 		if socket.data {
 			socket.serveRelay()
@@ -148,16 +170,34 @@ func (r *Runtime) ServeWS(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-func sameOrigin(req *http.Request) bool {
+// OriginAllowed reports whether a browser request originates from this site.
+// A reverse proxy that rewrites the Host header would otherwise fail the strict
+// comparison: when trustProxy is enabled the X-Forwarded-Host value is accepted
+// too, and operators can pin extra hostnames with trustedHosts.
+func OriginAllowed(req *http.Request, trustProxy bool, trustedHosts []string) bool {
 	origin := req.Header.Get("Origin")
 	if origin == "" {
 		return true
 	}
 	parsed, err := url.Parse(origin)
-	if err != nil {
+	if err != nil || parsed.Host == "" {
 		return false
 	}
-	return strings.EqualFold(parsed.Host, req.Host)
+	if strings.EqualFold(parsed.Host, req.Host) {
+		return true
+	}
+	candidates := append([]string(nil), trustedHosts...)
+	if trustProxy {
+		if forwarded := req.Header.Get("X-Forwarded-Host"); forwarded != "" {
+			candidates = append(candidates, strings.TrimSpace(strings.Split(forwarded, ",")[0]))
+		}
+	}
+	for _, host := range candidates {
+		if host != "" && strings.EqualFold(parsed.Host, host) {
+			return true
+		}
+	}
+	return false
 }
 
 // ClientIP returns the remote client address, optionally trusting proxy headers.
@@ -337,6 +377,22 @@ func validMessageTimestamp(timestamp int64) bool {
 	return delta <= window && delta >= -window
 }
 
+// clockSkewError reports a signed frame whose timestamp is outside the allowed
+// window. It carries enough detail for the server to explain the rejection to
+// the client instead of dropping the connection silently.
+type clockSkewError struct {
+	kind      string
+	timestamp int64
+}
+
+func (e *clockSkewError) Error() string {
+	delta := time.Duration(time.Now().Unix()-e.timestamp) * time.Second
+	if delta < 0 {
+		return fmt.Sprintf("%s check failed: timestamp outside allowed window (client clock %s ahead)", e.kind, -delta)
+	}
+	return fmt.Sprintf("%s check failed: timestamp outside allowed window (client clock %s behind)", e.kind, delta)
+}
+
 func (s *candySocket) checkAuth(message authMessage) error {
 	var data []byte
 	data = append(data, s.net.model.Password...)
@@ -347,7 +403,7 @@ func (s *candySocket) checkAuth(message authMessage) error {
 		return fmt.Errorf("auth check failed: hash does not match")
 	}
 	if !validMessageTimestamp(message.Timestamp) {
-		return fmt.Errorf("auth check failed: timestamp outside allowed window")
+		return &clockSkewError{kind: "auth", timestamp: message.Timestamp}
 	}
 	return nil
 }
@@ -361,7 +417,7 @@ func (s *candySocket) checkDHCP(message dhcpMessage) error {
 		return fmt.Errorf("dhcp check failed: hash does not match")
 	}
 	if !validMessageTimestamp(message.Timestamp) {
-		return fmt.Errorf("dhcp check failed: timestamp outside allowed window")
+		return &clockSkewError{kind: "dhcp", timestamp: message.Timestamp}
 	}
 	return nil
 }
@@ -382,7 +438,7 @@ func (s *candySocket) checkVMac(message vmacMessage) error {
 		return fmt.Errorf("vmac check failed: hash does not match")
 	}
 	if !validMessageTimestamp(message.Timestamp) {
-		return fmt.Errorf("vmac check failed: timestamp outside allowed window")
+		return &clockSkewError{kind: "vmac", timestamp: message.Timestamp}
 	}
 	return nil
 }

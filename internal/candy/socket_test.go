@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -70,10 +71,13 @@ func dhcpMessageFor(password, cidr string) []byte {
 }
 
 func authMessageFor(password string, ip uint32) []byte {
+	return authMessageAt(password, ip, time.Now().Unix())
+}
+
+func authMessageAt(password string, ip uint32, timestamp int64) []byte {
 	message := make([]byte, authMessageLen)
 	message[0] = typeAuth
 	binary.BigEndian.PutUint32(message[1:5], ip)
-	timestamp := time.Now().Unix()
 	binary.BigEndian.PutUint64(message[5:13], uint64(timestamp))
 	payload := append([]byte(password), uint32Bytes(ip)...)
 	payload = append(payload, uint64Bytes(uint64(timestamp))...)
@@ -237,8 +241,10 @@ func TestWebsocketRejectsStaleTimestamp(t *testing.T) {
 	conn := dial(t, server.URL, "/alice/@")
 	send(t, conn, vmacMessageAt(network.Password, "0000000000000023", time.Now().Add(-10*time.Minute).Unix()))
 	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if _, _, err := conn.ReadMessage(); err == nil {
-		t.Fatal("connection with stale timestamp stayed open")
+	_, _, err := conn.ReadMessage()
+	var closeErr *websocket.CloseError
+	if !errors.As(err, &closeErr) || !strings.Contains(closeErr.Text, "clock out of sync") {
+		t.Fatalf("stale timestamp rejected without an explicit close reason: %v", err)
 	}
 }
 
@@ -397,5 +403,50 @@ func TestPeerMessageKeepsLocationWithoutLocalDatabase(t *testing.T) {
 	}
 	if len(devices) != 1 || devices[0].Country != "JP" || devices[0].Region != "Tokyo" {
 		t.Fatalf("peer message cleared location: %+v", devices)
+	}
+}
+
+// A device whose clock is far from the server's must get an explicit rejection
+// instead of a silent disconnect.
+func TestClockSkewReturnsExplicitError(t *testing.T) {
+	socket := &candySocket{net: &Network{model: store.Net{Password: "netpass"}}}
+	ip := uint32(0xC0A8CA0A)
+	message, err := decodeAuth(authMessageAt("netpass", ip, time.Now().Add(-10*time.Minute).Unix()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = socket.checkAuth(message)
+	var skew *clockSkewError
+	if !errors.As(err, &skew) {
+		t.Fatalf("expected clock skew error, got %v", err)
+	}
+	if skew.kind != "auth" || !strings.Contains(err.Error(), "behind") {
+		t.Fatalf("unexpected clock skew error: %v", err)
+	}
+}
+
+func TestOriginAllowed(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "http://10.0.0.2/api/user/info", nil)
+	req.Host = "10.0.0.2"
+	if !OriginAllowed(req, false, nil) {
+		t.Fatal("request without Origin rejected")
+	}
+	req.Header.Set("Origin", "https://candy.example.com")
+	if OriginAllowed(req, false, nil) {
+		t.Fatal("cross-origin request accepted")
+	}
+	req.Header.Set("X-Forwarded-Host", "candy.example.com")
+	if OriginAllowed(req, false, nil) {
+		t.Fatal("X-Forwarded-Host trusted without trust-proxy")
+	}
+	if !OriginAllowed(req, true, nil) {
+		t.Fatal("forwarded host rejected behind trusted proxy")
+	}
+	if !OriginAllowed(req, false, []string{"candy.example.com"}) {
+		t.Fatal("configured trusted host rejected")
+	}
+	req.Header.Del("X-Forwarded-Host")
+	if OriginAllowed(req, true, []string{"other.example.com"}) {
+		t.Fatal("unlisted host accepted")
 	}
 }

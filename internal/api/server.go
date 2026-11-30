@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,8 +83,11 @@ type Server struct {
 	Geo        *geoip.Manager
 	Logger     *slog.Logger
 	TrustProxy bool
-	Secure     bool
-	Web        http.Handler
+	// TrustedHosts lists extra Host values accepted in Origin checks, for
+	// reverse proxy deployments that rewrite the Host header.
+	TrustedHosts []string
+	Secure       bool
+	Web          http.Handler
 
 	loginLimiter    *attemptLimiter
 	registerLimiter *attemptLimiter
@@ -252,7 +254,8 @@ func (s *Server) withRequest(next http.Handler) http.Handler {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		if origin := r.Header.Get("Origin"); origin != "" && !sameOrigin(origin, r.Host) {
+		if origin := r.Header.Get("Origin"); origin != "" && !candy.OriginAllowed(r, s.TrustProxy, s.TrustedHosts) {
+			s.Logger.Warn("reject cross-origin API request", "origin", origin, "host", r.Host)
 			s.writeError(w, PermissionDenied)
 			return
 		}
@@ -269,14 +272,6 @@ func (s *Server) withRequest(next http.Handler) http.Handler {
 		defer cancel()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
-}
-
-func sameOrigin(origin, host string) bool {
-	parsed, err := url.Parse(origin)
-	if err != nil {
-		return false
-	}
-	return strings.EqualFold(parsed.Host, host)
 }
 
 func (s *Server) securityHeaders(next http.Handler) http.Handler {

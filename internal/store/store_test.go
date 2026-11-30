@@ -456,3 +456,32 @@ func TestRoutesAndConfigs(t *testing.T) {
 		t.Fatalf("config value: %q %v", value, err)
 	}
 }
+
+// A device that reconnects while its location cannot be resolved must keep the
+// country and region saved by an earlier session.
+func TestActivateKeepsLocationWhenInputEmpty(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	_, network, err := st.RegisterUser(ctx, User{Name: "deviceuser", Password: "x", Token: "token", IP: "1.1.1.1"}, defaultNet(), true)
+	if err != nil || network == nil {
+		t.Fatalf("register: %v", err)
+	}
+	first := Device{NetID: network.ID, VMac: "0000000000000001", IP: "192.168.202.10", SessionID: "session-one", Country: "JP", Region: "Tokyo"}
+	if err := st.Activate(ctx, &first); err != nil {
+		t.Fatal(err)
+	}
+	reconnect := Device{ID: first.ID, NetID: network.ID, VMac: first.VMac, IP: first.IP, SessionID: "session-two"}
+	if err := st.Activate(ctx, &reconnect); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := st.DeviceByNetVMac(ctx, network.ID, first.VMac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Country != "JP" || saved.Region != "Tokyo" {
+		t.Fatalf("reconnect cleared location: %+v", saved)
+	}
+	if saved.SessionID != "session-two" || !saved.Online {
+		t.Fatalf("reconnect did not activate device: %+v", saved)
+	}
+}

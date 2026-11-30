@@ -79,9 +79,15 @@ type Runtime struct {
 	// be acquired inside a database transaction.
 	ConfigMu sync.Mutex
 
-	// TrustProxy enables X-Forwarded-For/X-Real-IP handling for deployments
-	// behind a reverse proxy. It is disabled by default to prevent spoofing.
+	// TrustProxy enables X-Forwarded-For/X-Real-IP/X-Forwarded-Host handling
+	// for deployments behind a reverse proxy. It is disabled by default to
+	// prevent spoofing.
 	TrustProxy bool
+
+	// TrustedHosts lists extra Host values accepted when validating the Origin
+	// header. It exists for reverse proxies that rewrite Host without forwarding
+	// the original value, which would otherwise reject every API/WebSocket call.
+	TrustedHosts []string
 
 	mu       sync.RWMutex
 	nets     map[int64]*Network

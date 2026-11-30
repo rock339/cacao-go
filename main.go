@@ -26,15 +26,16 @@ import (
 )
 
 // Version is the Cacao Go refactor release. It can be overridden at build time.
-var Version = "0.2.0"
+var Version = "0.2.1"
 
 func main() {
 	var (
-		listen     = flag.String("listen", "", "listen address (default :443 with TLS certificates, otherwise :80)")
-		storageDir = flag.String("storage", ".", "storage directory")
-		logLevel   = flag.String("loglevel", "info", "log level: debug, info, warn, error")
-		trustProxy = flag.Bool("trust-proxy", false, "trust X-Forwarded-For/X-Real-IP from a reverse proxy")
-		showVer    = flag.Bool("version", false, "print version and exit")
+		listen       = flag.String("listen", "", "listen address (default :443 with TLS certificates, otherwise :80)")
+		storageDir   = flag.String("storage", ".", "storage directory")
+		logLevel     = flag.String("loglevel", "info", "log level: debug, info, warn, error")
+		trustProxy   = flag.Bool("trust-proxy", false, "trust X-Forwarded-For/X-Real-IP/X-Forwarded-Host from a reverse proxy")
+		trustedHosts = flag.String("trusted-hosts", "", "comma-separated extra Host values accepted in Origin checks")
+		showVer      = flag.Bool("version", false, "print version and exit")
 	)
 	flag.Parse()
 	if *showVer {
@@ -65,6 +66,7 @@ func main() {
 	geo := geoip.New(*storageDir, st, logger)
 	runtime := candy.NewRuntime(st, geo, logger)
 	runtime.TrustProxy = *trustProxy
+	runtime.TrustedHosts = splitHosts(*trustedHosts)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -88,13 +90,14 @@ func main() {
 	}
 	secure := tlsEnabled
 	server := &api.Server{
-		Store:      st,
-		Runtime:    runtime,
-		Geo:        geo,
-		Logger:     logger,
-		TrustProxy: *trustProxy,
-		Secure:     secure,
-		Web:        web.Handler(),
+		Store:        st,
+		Runtime:      runtime,
+		Geo:          geo,
+		Logger:       logger,
+		TrustProxy:   *trustProxy,
+		TrustedHosts: splitHosts(*trustedHosts),
+		Secure:       secure,
+		Web:          web.Handler(),
 	}
 	httpServer := &http.Server{
 		Addr:              listenAddress(*listen, tlsEnabled),
@@ -129,6 +132,17 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("cacao stopped")
+}
+
+// splitHosts parses a comma-separated Host list, dropping empty entries.
+func splitHosts(value string) []string {
+	var hosts []string
+	for _, part := range strings.Split(value, ",") {
+		if host := strings.TrimSpace(part); host != "" {
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts
 }
 
 func listenAddress(configured string, tlsEnabled bool) string {

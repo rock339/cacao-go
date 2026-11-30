@@ -231,8 +231,15 @@ func (s *Store) Activate(ctx context.Context, d *Device) error {
 		saved.SessionID = input.SessionID
 		saved.IP = input.IP
 		saved.Online = true
-		saved.Country = input.Country
-		saved.Region = input.Region
+		// A reconnecting device may authenticate before its location can be
+		// resolved (no local GeoIP database, ipinfo unreachable, private address).
+		// Empty values must not erase the location saved by an earlier session.
+		if input.Country != "" {
+			saved.Country = input.Country
+		}
+		if input.Region != "" {
+			saved.Region = input.Region
+		}
 		if _, err := tx.Exec(ctx, `UPDATE devices SET online = 0, updated_at = ?
 			WHERE net_id = ? AND ip = ? AND online = 1 AND deleted_at IS NULL`, nowValue, input.NetID, input.IP); err != nil {
 			return err

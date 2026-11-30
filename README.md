@@ -1,6 +1,6 @@
 # Cacao（Go 重构版）
 
-**版本：0.2.0**
+**版本：0.2.1**
 
 Cacao 是一个带 WebUI 的 Candy 服务器。它负责用户、虚拟网络、设备和路由管理，并通过 WebSocket 为 Candy 客户端提供虚拟局域网接入。
 
@@ -17,6 +17,18 @@ Cacao 是一个带 WebUI 的 Candy 服务器。它负责用户、虚拟网络、
 - 多连接中继：客户端通过 `--connections N` 协商最多 8 条连接，数据连接丢失后自动回落到控制连接。
 - IPDB/MMDB 地理数据库托管：定时 HTTP(S) 下载、校验、原子发布和旧版本清理。
 - 内置 Vue 3 WebUI，支持简体中文和英文。
+
+## 0.2.1 缺陷修复
+
+针对三仓库交叉静态分析补充报告（2026-12-01）中的服务端问题修复如下。协议消息、API 路径与字段、状态码和 SQLite 表结构均未改动，前端构建产物与 0.2.0 一致，仅同步版本号。
+
+| 编号 | 问题 | 处理 |
+| --- | --- | --- |
+| C-01 | 设备重连认证时用空的国家/地区覆盖已保存的归属地 | `Store.Activate` 仅在解析结果非空时更新 `country/region`；VMAC 后位置解析为空时不再标记为已解析，同一连接的后续消息可以重试 |
+| C-03 | 客户端与服务器墙钟偏差超过 ±5 分钟时认证被静默拒绝 | 时间窗拒绝改为可见错误：服务端以 warn 级别记录来源地址、客户端/服务端时间戳和窗口大小，并向客户端回送明确的 Close 原因，提示校时后重连 |
+| C-04 | 反向代理未透传原始 Host 时 `Origin` 校验失败，全站 API/WebSocket 返回 403 | 新增 `--trusted-hosts` 配置可信 Host；启用 `--trust-proxy` 时同时接受 `X-Forwarded-Host`；API 侧对拒绝补充 warn 日志 |
+
+C-03 仍保留 ±5 分钟强校验：放宽窗口会削弱重放防护，因此本轮只把失败原因显式暴露出来。客户端（包括 OpenWrt 设备）应启用 NTP 校时。
 
 ## 0.2.0 WebUI 重构
 
@@ -87,7 +99,7 @@ Cacao 是一个带 WebUI 的 Candy 服务器。它负责用户、虚拟网络、
 ### 残余风险
 
 - C10/C17：认证激活、DHCP 查询、PEER 位置落库和管理员设备 IP 修改仍会在网络锁内执行有界数据库操作。它们发生在连接建立或低频管理路径，并受 5 秒事务上限约束；彻底的锁外化需要把运行时状态改为按设备锁模型。
-- C1：时间戳窗口阻止过期帧的离线重放，但不阻止窗口内的实时重放；完整防护需要客户端支持挑战/随机数或响应签名。
+- C1：时间戳窗口阻止过期帧的离线重放，但不阻止窗口内的实时重放；完整防护需要客户端支持挑战/随机数或响应签名。窗口依赖两端墙钟一致，客户端（含 OpenWrt 设备）应启用 NTP；0.2.1 起服务端会对超窗帧记录 warn 日志并回传明确的 Close 原因。
 - C7：为了兼容路由场景，未限制 `FORWARD.Src`。如果部署只允许单设备 IP 转发，可在网关层另行过滤。
 - C8：公网首次部署请在完成管理员注册后立即关闭开放注册，或先在受控网络中完成初始化。
 - C9：GeoIP 下载地址仅管理员可配置。若管理员账号不可信，应限制其权限或配合网络层出站策略。
@@ -124,8 +136,8 @@ make all
 Docker：
 
 ```bash
-docker build -t cacao:0.2.0 .
-docker run --rm -p 80:80 -v cacao-data:/var/lib/cacao cacao:0.2.0
+docker build -t cacao:0.2.1 .
+docker run --rm -p 80:80 -v cacao-data:/var/lib/cacao cacao:0.2.1
 ```
 
 ## 运行
@@ -146,7 +158,8 @@ docker run --rm -p 80:80 -v cacao-data:/var/lib/cacao cacao:0.2.0
 | `--listen` | 有证书时 `:443`，否则 `:80` | HTTP(S) 监听地址 |
 | `--storage` | `.` | 存放 `sqlite.db`、GeoIP 文件、TLS 证书的目录 |
 | `--loglevel` | `info` | `debug`、`info`、`warn`、`error` |
-| `--trust-proxy` | `false` | 信任反向代理传来的 `X-Forwarded-For` / `X-Real-IP` |
+| `--trust-proxy` | `false` | 信任反向代理传来的 `X-Forwarded-For` / `X-Real-IP` / `X-Forwarded-Host` |
+| `--trusted-hosts` | 空 | 逗号分隔的额外可信 Host，用于反向代理改写 Host 的部署 |
 | `--version` | | 输出版本号并退出 |
 
 把同名的 `*.crt` 和 `*.key` 放入数据目录即可自动启用 TLS（TLS 1.2 及以上）。第一个注册的账号自动成为管理员，后续注册开关、默认网络等配置在 **管理员 → 设置** 中调整。
@@ -161,7 +174,7 @@ docker run --rm -p 80:80 -v cacao-data:/var/lib/cacao cacao:0.2.0
 | 协议消息 | 用原版 `struc` 生成基准字节，AUTH/FORWARD/DHCP/PEER/VMAC/DISCOVERY/ROUTE/GENERAL/MULTI/JOIN 的长度与字节布局一致 |
 | SQLite 表结构 | 与原版 GORM AutoMigrate 结果逐列、逐索引一致（包括 `devices.vmac` 列名和 `rx,tx` 列顺序） |
 | 旧数据库 | 已用原版生成的数据库验证登录、网络、设备读取正常；旧 SHA-256 密码在登录时自动升级为 bcrypt |
-| CLI | `--listen`、`--storage`、`--loglevel` 语义一致，另增加 `--trust-proxy`、`--version` |
+| CLI | `--listen`、`--storage`、`--loglevel` 语义一致，另增加 `--trust-proxy`、`--trusted-hosts`、`--version` |
 | WebUI | 页面、路由、国际化、API 调用方式保持一致；0.2.0 重做导航、页面结构与交互，删除旧侧栏和旧页面组件，保留原有表单字段和请求参数 |
 | 运行时行为 | 注册策略、默认网络、DHCP、设备认证、流量统计、路由下发、多连接中继、后台清理、GeoIP 更新均保留 |
 
@@ -174,7 +187,7 @@ docker run --rm -p 80:80 -v cacao-data:/var/lib/cacao cacao:0.2.0
 | 不再对 ipinfo 关闭 TLS 校验 | 原版 `InsecureSkipVerify: true` 可被中间人攻击 |
 | 登录/注册按 IP 限流，新增状态码 `25` | 防止暴力破解和批量注册 |
 | 请求体限制 1 MiB，API 校验 Origin，Cookie 使用 `SameSite=Lax`，TLS 下加 `Secure` | 补齐 CSRF、请求大小和 Cookie 安全 |
-| `X-Forwarded-For` 仅在 `--trust-proxy` 时生效 | 避免客户端伪造来源 IP |
+| `X-Forwarded-For` 仅在 `--trust-proxy` 时生效；`Origin` 除同 Host 外还接受 `--trusted-hosts` 与（启用 `--trust-proxy` 时的）`X-Forwarded-Host` | 避免客户端伪造来源 IP，同时兼容未透传原始 Host 的反向代理 |
 | 位置查询在 VMAC 校验成功后进行；PEER 消息的位置更新只查本地 IPDB/MMDB | 避免未认证连接触发外部请求，也避免在持锁的数据包处理路径中同步访问外部服务 |
 | AUTH/VMAC/DHCP 增加 ±5 分钟时间戳窗口 | 原版不校验时间，抓到的帧可长期重放；窗口不阻止窗口内实时重放，完整防护需要客户端协议配合 |
 | 新建/编辑网络要求密码至少 8 个字符，租期上限 36500 天 | 防止空密码网络等同免密加入，并避免超大租期造成日期运算异常 |
