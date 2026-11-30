@@ -1,0 +1,15 @@
+/cacao
+/cacao-*
+/sqlite.db
+/sqlite.db-journal
+/sqlite.db-wal
+/sqlite.db-shm
+/cookie
+/*.ipdb
+/*.mmdb
+/*.crt
+/*.key
+.history
+.DS_Store
+frontend/node_modules
+frontend/.vite
