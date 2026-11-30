@@ -612,10 +612,19 @@ func (s *candySocket) handlePeer(buffer []byte) error {
 		_ = destination.writeMessage(buffer)
 	}
 	if s.rt.geo != nil {
-		s.dev.model.Country, s.dev.model.Region = s.rt.geo.LocationLocal(uint32ToIP(message.IP))
-	}
-	if err := s.rt.store.SaveLocation(s.requestCtx, &s.dev.model); err != nil {
-		return err
+		// LocationLocal only queries locally managed databases. Without one it
+		// returns empty values, which must not overwrite a location resolved
+		// during authentication; otherwise peer traffic erases the country and
+		// region shown in the console.
+		country, region := s.rt.geo.LocationLocal(uint32ToIP(message.IP))
+		if country != "" || region != "" {
+			if country != s.dev.model.Country || region != s.dev.model.Region {
+				s.dev.model.Country, s.dev.model.Region = country, region
+				if err := s.rt.store.SaveLocation(s.requestCtx, &s.dev.model); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return nil
 }

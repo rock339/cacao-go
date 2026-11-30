@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/rock339/cacao-go/internal/geoip"
 	"github.com/rock339/cacao-go/internal/store"
 )
 
@@ -338,4 +339,63 @@ func TestWebsocketMultiConnectionRelay(t *testing.T) {
 		t.Fatalf("control fallback failed after data connections were lost: %v", err)
 	}
 	_ = control.Close()
+}
+
+// Peer messages carry a public endpoint address. When no local geographic
+// database is configured, resolving that address yields empty values; those
+// must not overwrite the location resolved during authentication.
+func TestPeerMessageKeepsLocationWithoutLocalDatabase(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, network, err := st.RegisterUser(ctx, store.User{
+		Name: "alice", Password: "x", Token: "token", IP: "1.1.1.1",
+	}, store.Net{Name: "@", Password: "netpass", DHCP: "192.168.202.0/24", Broadcast: true}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	device := store.Device{NetID: network.ID, VMac: "0011223344556677", IP: "192.168.202.10", SessionID: "session-1"}
+	if err := st.Activate(ctx, &device); err != nil {
+		t.Fatal(err)
+	}
+	device.Country, device.Region = "JP", "Tokyo"
+	if err := st.SaveLocation(ctx, &device); err != nil {
+		t.Fatal(err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	rt := &Runtime{store: st, geo: geoip.New(t.TempDir(), st, logger)}
+	source, err := stringToUint32(device.IP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := &candySocket{
+		rt:         rt,
+		net:        &Network{ips: make(map[uint32]*candySocket)},
+		requestCtx: ctx,
+		dev:        &deviceState{model: device, ip: source},
+	}
+	message := make([]byte, peerMessageLen)
+	message[0] = typePeer
+	binary.BigEndian.PutUint32(message[1:5], source)
+	binary.BigEndian.PutUint32(message[5:9], source)
+	binary.BigEndian.PutUint32(message[9:13], uint32(0x08080808))
+	if err := socket.handlePeer(message); err != nil {
+		t.Fatal(err)
+	}
+
+	devices, err := st.DevicesByNet(ctx, network.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 1 || devices[0].Country != "JP" || devices[0].Region != "Tokyo" {
+		t.Fatalf("peer message cleared location: %+v", devices)
+	}
 }
