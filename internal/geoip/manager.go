@@ -506,7 +506,7 @@ func (m *Manager) ipinfoLocation(addr netip.Addr) (country, region string) {
 		return "", ""
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "cacao/0.1.1")
+	req.Header.Set("User-Agent", "cacao/0.2.0")
 	resp, err := m.ipinfo.Do(req)
 	if err != nil {
 		return "", ""

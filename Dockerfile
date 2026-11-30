@@ -13,7 +13,7 @@ RUN set -eux; \
     GOARM=""; \
     if [ "$TARGETARCH" = "arm" ] && [ -n "$TARGETVARIANT" ]; then GOARM="${TARGETVARIANT#v}"; fi; \
     CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" GOARM="$GOARM" \
-    go build -trimpath -ldflags "-s -w -X main.Version=0.1.1" -o /cacao .
+    go build -trimpath -ldflags "-s -w -X main.Version=0.2.0" -o /cacao .
 
 FROM alpine:3 AS certificates
 RUN apk add --no-cache ca-certificates

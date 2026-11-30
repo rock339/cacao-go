@@ -1,116 +1,127 @@
 <template>
-  <auth-layout :title="$t('register.register')" :error="error">
+  <AuthShell
+    :title="$t('auth.registerTitle')"
+    :subtitle="$t('auth.registerSubtitle')"
+    :kicker="$t('auth.brandKicker')"
+  >
+    <a-alert
+      v-if="error"
+      type="error"
+      show-icon
+      :message="error"
+      class="auth-error"
+      role="alert"
+    />
+
     <a-form
       ref="formRef"
-      :model="formState"
+      class="auth-form"
+      :model="form"
       :hide-required-mark="true"
-      name="register"
       layout="vertical"
       size="large"
       :aria-busy="submitting"
-      @finish="onFinish"
+      @finish="submit"
     >
-      <a-form-item
-        name="username"
-        :rules="[{ required: true, message: $t('register.inputUsername') }]"
-      >
+      <a-form-item name="username" :rules="[{ required: true, message: $t('auth.inputUsername') }]">
         <a-input
-          v-model:value="formState.username"
-          :placeholder="$t('register.username')"
-          :aria-label="$t('register.username')"
+          v-model:value="form.username"
+          :placeholder="$t('auth.username')"
+          :aria-label="$t('auth.username')"
           autocomplete="username"
           :disabled="submitting"
-          :autocapitalize="'none'"
+          autocapitalize="none"
           :spellcheck="false"
         />
       </a-form-item>
-      <a-form-item
-        name="password"
-        :rules="[{ required: true, message: $t('register.inputPassword') }]"
-      >
+      <a-form-item name="password" :rules="[{ required: true, message: $t('auth.inputPassword') }]">
         <a-input-password
-          v-model:value="formState.password"
-          :placeholder="$t('register.password')"
-          :aria-label="$t('register.password')"
+          v-model:value="form.password"
+          :placeholder="$t('auth.password')"
+          :aria-label="$t('auth.password')"
           autocomplete="new-password"
           :disabled="submitting"
         />
       </a-form-item>
       <a-form-item
-        name="confirmPassword"
+        name="confirm"
         :rules="[
-          { required: true, message: $t('register.inputConfirmPassword') },
-          { validator: validateConfirmPassword }
+          { required: true, message: $t('auth.inputConfirmPassword') },
+          { validator: validateConfirm }
         ]"
       >
         <a-input-password
-          v-model:value="formState.confirmPassword"
-          :placeholder="$t('register.confirmPassword')"
-          :aria-label="$t('register.confirmPassword')"
+          v-model:value="form.confirm"
+          :placeholder="$t('auth.confirmPassword')"
+          :aria-label="$t('auth.confirmPassword')"
           autocomplete="new-password"
           :disabled="submitting"
         />
       </a-form-item>
       <a-form-item>
-        <a-button type="primary" html-type="submit" class="auth-submit" :loading="submitting">{{
-          $t('register.register')
-        }}</a-button>
+        <a-button type="primary" html-type="submit" class="auth-submit" :loading="submitting">
+          {{ $t('auth.register') }}
+        </a-button>
       </a-form-item>
     </a-form>
-    <template #footer>
-      {{ $t('register.haveAccount') }}
-      <router-link to="/login">{{ $t('login.login') }}</router-link>
+
+    <template #foot>
+      {{ $t('auth.registerFoot') }}
+      <RouterLink to="/login">{{ $t('auth.toLogin') }}</RouterLink>
     </template>
-  </auth-layout>
+  </AuthShell>
 </template>
 
 <script setup>
 import { reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import axios from 'axios'
-import AuthLayout from '../components/AuthLayout.vue'
+import AuthShell from '../components/AuthShell.vue'
+import { post } from '../api'
+import { errorMessage } from '../utils/errors'
 
 const router = useRouter()
 const { t } = useI18n()
 const formRef = ref()
-const formState = reactive({ username: '', password: '', confirmPassword: '' })
 const submitting = ref(false)
 const error = ref('')
+const form = reactive({ username: '', password: '', confirm: '' })
 
-const validateConfirmPassword = async (_rule, value) => {
-  if (value && value !== formState.password) {
-    throw new Error(t('register.passwordMismatch'))
+const validateConfirm = async (_rule, value) => {
+  if (value && value !== form.password) {
+    throw new Error(t('auth.passwordMismatch'))
   }
 }
 
 watch(
-  () => formState.password,
+  () => form.password,
   () => {
-    if (formState.confirmPassword) {
-      formRef.value?.validateFields(['confirmPassword']).catch(() => {})
+    if (form.confirm) {
+      formRef.value?.validateFields(['confirm']).catch(() => {})
     }
   }
 )
 
-const onFinish = async (values) => {
+const submit = async () => {
   if (submitting.value) return
   submitting.value = true
   error.value = ''
   try {
-    const { data } = await axios.post('/api/user/register', {
-      username: values.username,
-      password: values.password
+    const data = await post('/api/user/register', {
+      username: form.username.trim(),
+      password: form.password
     })
-    if (data.status === 0) {
-      await router.push('/')
-    } else {
-      error.value = data.msg || t('auth.requestFailed')
-    }
-  } catch {
-    error.value = t('auth.requestFailed')
+    await router.push(data?.role === 'admin' ? '/admin/users' : '/')
+  } catch (err) {
+    error.value = errorMessage(err)
   } finally {
     submitting.value = false
   }
 }
 </script>
+
+<style scoped>
+.auth-error {
+  margin-bottom: 16px;
+}
+</style>
